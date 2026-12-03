@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a6fb0">
+<title>Espace interne JCI El Menzah</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+
+<!-- ================================================================== -->
+<!-- 2. CSS : apparence de l'application                                -->
+<!-- ================================================================== -->
+<link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+<!-- ================================================================== -->
+<!-- 1. HTML : structure des écrans (modèles Vue)                       -->
+<!-- ================================================================== -->
+<div id="app" v-cloak>
+
+  <!-- A. Configuration manquante -->
+  <section v-if="!configured" class="login">
+    <h1>Configuration requise</h1>
+    <p>Ouvrez ce fichier, repérez la section <b>3. JAVASCRIPT</b> et renseignez <code>SUPABASE_URL</code> et <code>SUPABASE_ANON_KEY</code> (voir LISEZMOI.md).</p>
+  </section>
+
+  <!-- B. Nouveau mot de passe (lien reçu par e-mail) -->
+  <section v-else-if="recovering" class="login">
+    <h1>Nouveau mot de passe</h1>
+    <p class="err" v-if="err">{{ err }}</p>
+    <form class="card" @submit.prevent="setNewPw">
+      <label>Nouveau mot de passe (6 caractères minimum)</label>
+      <input type="password" v-model="newPw" minlength="6" required autocomplete="new-password">
+      <button class="btn full" :disabled="busy">Enregistrer</button>
+    </form>
+  </section>
+
+  <!-- C. Connexion, inscription, mot de passe oublié -->
+  <section v-else-if="!session" class="login">
+    <h1>Espace interne JCI El Menzah</h1>
+    <p class="ok" v-if="msg">{{ msg }}</p>
+    <p class="err" v-if="err">{{ err }}</p>
+
+    <form v-if="mode==='login'" class="card" @submit.prevent="login">
+      <label>E-mail, téléphone ou pseudo</label>
+      <input v-model.trim="f.ident" autocomplete="username" required>
+      <label>Mot de passe</label>
+      <input type="password" v-model="f.pw" autocomplete="current-password" required>
+      <button class="btn full" :disabled="busy">Se connecter</button>
+      <p class="center"><a href="#" @click.prevent="setMode('forgot')">Mot de passe oublié ?</a></p>
+      <p class="center">Pas encore de compte ? <a href="#" @click.prevent="setMode('signup')">Créer un compte membre</a></p>
+    </form>
+
+    <form v-else-if="mode==='signup'" class="card" @submit.prevent="signup">
+      <p class="mut">Tous les champs sont obligatoires sauf le code postal. Votre nom, jour et mois de naissance, téléphone, adresse et e-mail seront visibles des autres membres ; votre CIN reste confidentiel.</p>
+      <label>Nom complet</label><input v-model.trim="s.name" required>
+      <label>E-mail personnel</label><input type="email" v-model.trim="s.email" required autocomplete="email">
+      <label>Pseudo (identifiant de connexion)</label><input v-model.trim="s.pseudo" required autocomplete="username" placeholder="ex. sami.benali">
+      <label>Téléphone</label>
+      <div class="row" style="flex-wrap:nowrap">
+        <select v-model="s.cc" style="width:auto" aria-label="Indicatif du pays"><option v-for="c in COUNTRIES" :key="c[0]" :value="c[0]">{{ c[1] }} ({{ c[0] }})</option></select>
+        <input v-model.trim="s.num" inputmode="numeric" required aria-label="Numéro de téléphone">
+      </div>
+      <label>CIN (8 chiffres)</label><input v-model.trim="s.cin" inputmode="numeric" maxlength="8" required>
+      <label>Date de naissance (18 ans minimum)</label><input type="date" v-model="s.birth" :max="maxBirth" required>
+      <label>Adresse (municipalité de résidence)</label><textarea v-model.trim="s.address" rows="2" required></textarea>
+      <label>Code postal (facultatif)</label><input v-model.trim="s.zip" inputmode="numeric" maxlength="10">
+      <label>Mot de passe (6 caractères minimum)</label><input type="password" v-model="s.pw" minlength="6" required autocomplete="new-password">
+      <button class="btn full" :disabled="busy">Envoyer ma demande</button>
+      <p class="center"><a href="#" @click.prevent="setMode('login')">Retour à la connexion</a></p>
+    </form>
+
+    <form v-else class="card" @submit.prevent="forgot">
+      <p class="mut">Saisissez l’e-mail de votre compte : un lien de réinitialisation vous sera envoyé.</p>
+      <label>E-mail</label><input type="email" v-model.trim="forgotEmail" required>
+      <button class="btn full" :disabled="busy">Envoyer le lien</button>
+      <p class="center"><a href="#" @click.prevent="setMode('login')">Retour à la connexion</a></p>
+    </form>
+  </section>
+
+  <!-- D. Compte en attente de validation -->
+  <section v-else-if="profile && profile.status!=='active'" class="login">
+    <h1>Compte en attente</h1>
+    <p v-if="profile.status==='pending'">Votre e-mail est confirmé. Le comité exécutif doit valider votre demande avant votre première connexion.</p>
+    <p v-else>Votre demande n’a pas été acceptée. Contactez le comité exécutif.</p>
+    <p><button class="btn" @click="boot">Actualiser</button> <button class="btn ghost" @click="logout">Se déconnecter</button></p>
+  </section>
+
+  <!-- E. Application -->
+  <template v-else-if="profile">
+    <header>
+      <div><b>JCI El Menzah</b><br><small style="color:inherit;opacity:.9">{{ profile.name }} — {{ ROLES[profile.role] }}</small></div>
+      <button class="btn ghost light" @click="logout">Se déconnecter</button>
+    </header>
+    <nav>
+      <button v-for="t in tabs" :key="t.k" :class="{on:view===t.k}" @click="go(t.k)">{{ t.l }}<span v-if="t.k==='msg'&&unread"> ({{ unread }})</span></button>
+    </nav>
+    <main>
+      <p class="ok" v-if="msg" role="status">{{ msg }}</p>
+      <p class="err" v-if="err" role="alert">{{ err }}</p>
+
+      <!-- Accueil -->
+      <div v-if="view==='home'">
+        <h1>Bonjour {{ firstName }}</h1>
+        <div class="stats">
+          <div class="card"><strong>{{ trainings.length }}</strong>formations</div>
+          <div class="card"><strong>{{ initiatives.length }}</strong>initiatives</div>
+          <div class="card"><strong>{{ donePct }}%</strong>tâches terminées</div>
+        </div>
+        <h2>Annonces</h2>
+        <div class="card" v-for="a in announcements" :key="a.id">
+          <div class="row"><h3>{{ a.title }}</h3><button v-if="can('news')" class="btn danger" @click="del('announcements',a.id)">Supprimer</button></div>
+          <p>{{ a.body }}</p><small>{{ fmt(a.created_at) }}</small>
+        </div>
+        <p class="empty" v-if="!announcements.length">Aucune annonce pour le moment.</p>
+        <form v-if="can('news')" class="card" @submit.prevent="addAnn">
+          <h3>Publier une annonce</h3>
+          <label>Titre</label><input v-model.trim="an.title" required>
+          <label>Message</label><textarea v-model.trim="an.body" rows="3" required></textarea>
+          <button class="btn full" :disabled="busy">Publier</button>
+        </form>
+      </div>
+
+      <!-- Formations -->
+      <div v-if="view==='train'">
+        <h1>Formations</h1>
+        <div class="card" v-for="t in trainings" :key="t.id">
+          <div class="row">
+            <div><h3>{{ t.title }}</h3><p class="mut">{{ fmt(t.held_on) }} — {{ t.place }}<br>Formateur : {{ t.trainer }} — {{ regCount(t.id) }} inscrit(s)</p></div>
+            <div>
+              <button class="btn" :class="{ghost:isReg(t.id)}" @click="toggleReg(t.id)">{{ isReg(t.id) ? 'Annuler mon inscription' : 'S’inscrire' }}</button>
+              <button v-if="can('train')" class="btn danger" @click="del('trainings',t.id)">Supprimer</button>
+            </div>
+          </div>
+        </div>
+        <p class="empty" v-if="!trainings.length">Aucune formation programmée.</p>
+        <form v-if="can('train')" class="card" @submit.prevent="addTrain">
+          <h3>Ajouter une formation</h3>
+          <div class="grid">
+            <div><label>Titre</label><input v-model.trim="tr.title" required></div>
+            <div><label>Date</label><input type="date" v-model="tr.held_on" required></div>
+            <div><label>Lieu</label><input v-model.trim="tr.place" required></div>
+            <div><label>Formateur</label><input v-model.trim="tr.trainer" required></div>
+          </div>
+          <button class="btn full" :disabled="busy">Ajouter</button>
+        </form>
+      </div>
+
+      <!-- Initiatives et sous-comités -->
+      <div v-if="view==='init'">
+        <h1>Initiatives et projets</h1>
+        <div class="card" v-for="i in initiatives" :key="i.id">
+          <div class="row"><h3>{{ i.title }}</h3><span class="tag">{{ pctOf(i.id) }}% réalisé</span></div>
+          <p class="mut">{{ i.description }}</p>
+          <div class="bar"><i :style="{width:pctOf(i.id)+'%'}"></i></div>
+          <div class="task" v-for="t in tasksOf(i.id)" :key="t.id">
+            <span>{{ t.title }} <span class="tag" v-if="t.committee">{{ t.committee }}</span></span>
+            <select v-if="canTask(t)" :value="t.status" @change="setTask(t.id,$event.target.value)" aria-label="Statut">
+              <option value="todo">À faire</option><option value="doing">En cours</option><option value="done">Terminé</option>
+            </select>
+            <span v-else class="tag">{{ {todo:'À faire',doing:'En cours',done:'Terminé'}[t.status] }}</span>
+          </div>
+          <form v-if="can('init')" @submit.prevent="addTask(i.id)" class="grid" style="margin-top:.6rem">
+            <input v-model.trim="tk.title" placeholder="Nouvelle tâche" aria-label="Nouvelle tâche" required>
+            <input v-model.trim="tk.committee" placeholder="Sous-comité" aria-label="Sous-comité" required>
+            <button class="btn ghost">Ajouter la tâche</button>
+          </form>
+          <button v-if="can('init')" class="btn danger" style="margin-top:.6rem" @click="del('initiatives',i.id)">Supprimer l’initiative</button>
+        </div>
+        <p class="empty" v-if="!initiatives.length">Aucune initiative.</p>
+        <form v-if="can('init')" class="card" @submit.prevent="addInit">
+          <h3>Ajouter une initiative</h3>
+          <label>Titre</label><input v-model.trim="ini.title" required>
+          <label>Description</label><textarea v-model.trim="ini.description" rows="2" required></textarea>
+          <button class="btn full" :disabled="busy">Ajouter</button>
+        </form>
+      </div>
+
+      <!-- Annuaire -->
+      <div v-if="view==='dir'">
+        <h1>Annuaire des membres</h1>
+        <p class="mut">Ces informations sont réservées aux membres de l’OLM.</p>
+        <label for="q">Rechercher un membre</label><input id="q" type="search" v-model="q"><br><br>
+        <div class="card" v-for="m in filteredDir" :key="m.id">
+          <div class="row">
+            <div class="row" style="justify-content:flex-start"><img v-if="m.photo" :src="m.photo" class="av" alt=""><div><h3>{{ m.name }}</h3><span class="tag">{{ ROLES[m.role] }}</span></div></div>
+            <button v-if="m.id!==uid" class="btn" @click="openChat(m.id)">Envoyer un message</button>
+          </div>
+          <p class="mut">Date de naissance : {{ dm(m.bday) }}<br>Téléphone : {{ m.phone_cc }} {{ m.phone_num }}<br>E-mail : {{ m.email }}<br>Adresse : {{ m.address }}<span v-if="m.zip"> ({{ m.zip }})</span></p>
+        </div>
+      </div>
+
+      <!-- Messages -->
+      <div v-if="view==='msg'">
+        <h1>Messages</h1>
+        <div class="chat">
+          <div class="card">
+            <label for="nc">Nouvelle conversation</label>
+            <select id="nc" @change="openChat($event.target.value)"><option value="">Choisir un membre…</option><option v-for="m in others" :key="m.id" :value="m.id">{{ m.name }}</option></select>
+            <button v-for="c in convs" :key="c.id" class="ci" :class="{on:chat===c.id}" @click="openChat(c.id)">
+              <span>{{ nameOf(c.id) }}<br><small>{{ c.last.slice(0,40) }}</small></span><span class="tag" v-if="c.un">{{ c.un }}</span>
+            </button>
+          </div>
+          <div class="card">
+            <div v-if="!chat" class="empty">Sélectionnez un membre pour démarrer une conversation.</div>
+            <template v-else>
+              <b>{{ nameOf(chat) }}</b>
+              <div class="thr" ref="thr" role="log" aria-live="polite">
+                <div v-for="m in thread" :key="m.id" class="line" :class="{mine:m.sender===uid}"><div class="bub">{{ m.body }}<small>{{ fmtT(m.created_at) }}</small></div></div>
+              </div>
+              <form class="send" @submit.prevent="sendMsg"><input v-model="text" maxlength="1000" placeholder="Votre message" aria-label="Votre message" required><button class="btn">Envoyer</button></form>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mon profil -->
+      <div v-if="view==='profile'">
+        <h1>Mon profil</h1>
+        <div class="card row" style="justify-content:flex-start"><img v-if="profile.photo" :src="profile.photo" class="av" alt=""><div><h3>{{ profile.name }}</h3><p class="mut">{{ profile.email }} — pseudo : {{ profile.pseudo }} — {{ ROLES[profile.role] }}<br>Le nom, l’e-mail, le pseudo, le CIN et la date de naissance sont modifiables uniquement par le comité exécutif.</p></div></div>
+        <form class="card" @submit.prevent="saveProfile">
+          <h3>Modifier mes informations</h3>
+          <label>Téléphone</label>
+          <div class="row" style="flex-wrap:nowrap">
+            <select v-model="pf.cc" style="width:auto" aria-label="Indicatif du pays"><option v-for="c in COUNTRIES" :key="c[0]" :value="c[0]">{{ c[1] }} ({{ c[0] }})</option></select>
+            <input v-model.trim="pf.num" inputmode="numeric" required aria-label="Numéro de téléphone">
+          </div>
+          <label>Adresse (municipalité de résidence)</label><textarea v-model.trim="pf.address" rows="2" required></textarea>
+          <label>Code postal (facultatif)</label><input v-model.trim="pf.zip" inputmode="numeric" maxlength="10">
+          <label>Photo de profil</label><input type="file" ref="photo" accept="image/*">
+          <label v-if="profile.photo"><input type="checkbox" v-model="pf.rm"> Supprimer ma photo actuelle</label>
+          <label>Nouveau mot de passe (facultatif, 6 caractères minimum)</label><input type="password" v-model="pf.pw" minlength="6" autocomplete="new-password">
+          <button class="btn full" :disabled="busy">Enregistrer</button>
+        </form>
+      </div>
+
+      <!-- Membres et comptes (comité exécutif) -->
+      <div v-if="view==='members'&&can('members')">
+        <h1>Membres et comptes</h1>
+        <template v-if="pending.length">
+          <h2>Demandes en attente ({{ pending.length }})</h2>
+          <div class="card row" v-for="m in pending" :key="m.id">
+            <div><h3>{{ m.name }}</h3><p class="mut">{{ m.email }} — {{ m.phone_cc }} {{ m.phone_num }}<br>{{ m.address }}</p></div>
+            <div><button class="btn" @click="setStatus(m.id,'active')">Valider</button> <button class="btn danger" @click="setStatus(m.id,'refused')">Refuser</button></div>
+          </div>
+        </template>
+        <h2>Membres actifs</h2>
+        <div class="card row" v-for="m in active" :key="m.id">
+          <div><h3>{{ m.name }}</h3><p class="mut">{{ m.email }}</p></div>
+          <select :value="m.role" :disabled="!can('roles')||m.id===uid" @change="setRole(m.id,$event.target.value)" aria-label="Rôle">
+            <option v-for="(l,k) in ROLES" :key="k" :value="k">{{ l }}</option>
+          </select>
+        </div>
+      </div>
+    </main>
+  </template>
+</div>
+
+<!-- Bibliothèques (versions figées) -->
+<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+
+<!-- ================================================================== -->
+<!-- 3. JAVASCRIPT : logique de l'application et connexion Supabase     -->
+<!-- ================================================================== -->
+<script src="app.js"></script>
+</body>
+</html>
